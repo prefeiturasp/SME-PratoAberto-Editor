@@ -11,6 +11,7 @@ import requests
 from flask import (Flask, flash, redirect, render_template,
                    request, url_for, make_response, Response, send_file, session)
 from werkzeug.utils import secure_filename
+from markupsafe import Markup, escape
 from wtforms import (Form, StringField, validators, SelectField, FieldList, FormField,
                      SelectMultipleField, FloatField, IntegerField, TextAreaField)
 from wtforms.fields.html5 import DateField
@@ -53,6 +54,13 @@ if sentry_url:
 
 app = Flask(__name__, static_url_path='/editor/static')
 app.config['UPLOAD_FOLDER'] = './tmp'
+
+
+@app.template_filter('destaque_asterisco')
+def destaque_asterisco(value):
+    """Escapa o texto e troca '*' pelo destaque visual, sem abrir HTML."""
+    destaque = Markup('<span class="warning">*</span>')
+    return destaque.join(escape(parte) for parte in str(value).split('*'))
 
 
 @app.before_request

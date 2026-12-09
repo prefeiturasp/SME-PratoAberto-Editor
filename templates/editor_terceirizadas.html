@@ -193,7 +193,7 @@
                                     <td class="tipo" contenteditable="true">{{ tipo_refeicao }}</td>
                                     <td class="lista-alimentos">
                                         {% for ingrediente in cardapio['cardapio_original'][tipo_refeicao] %}
-                                        {{ ingrediente | replace("*", "<span class='warning'>*</span>") | safe }},
+                                        {{ ingrediente | destaque_asterisco }},
                                         {% endfor %}
                                     </td>
                                     <!-- PUBLICAÇÕES -->
@@ -329,7 +329,7 @@
             $('#task-table tr').each(function () {
                 var ingredientes = $($(this).children('td')[4]).text();
                 var ingredientes = ingredientes.replace(DE, PARA);
-                $($(this).children('td')[4]).html(ingredientes);
+                $($(this).children('td')[4]).text(ingredientes);
             });
         }
 
@@ -343,9 +343,9 @@
             $('#task-table tr').each(function () {
                 var texto_inicial = $($(this).children('td')[3]).text();
                 if (texto_inicial == '') {
-                    $($(this).children('td')[4]).html(NOTA);
+                    $($(this).children('td')[4]).text(NOTA);
                 } else {
-                    $($(this).children('td')[4]).html(texto_inicial + ', ' + NOTA);
+                    $($(this).children('td')[4]).text(texto_inicial + ', ' + NOTA);
                 }
 
             });
@@ -453,17 +453,17 @@
     <!-- Sorteia cardapio-->
     <script>
         function get_cardapio(r) {
-            var cardapios = {{ historicos_cardapios| tojson | safe
+            var cardapios = {{ historicos_cardapios| tojson
         }};
         /*window.alert(cardapios['Qui']['D - DESJEJUM']);*/
         /*$($(r).children('td')).css({ 'background-color':'#fff' });*/
         var i = r.parentNode.parentNode.rowIndex;
-        dia_semana = document.getElementById("task-table").rows[i].cells[1].innerHTML
-        refeicao = document.getElementById("task-table").rows[i].cells[2].innerHTML
+        dia_semana = document.getElementById("task-table").rows[i].cells[1].textContent
+        refeicao = document.getElementById("task-table").rows[i].cells[2].textContent
         cardapio = cardapios[dia_semana][refeicao]
 
         var randomNumber = Math.floor(Math.random() * cardapio.length);
-        document.getElementById("task-table").rows[i].cells[4].innerHTML = cardapio[randomNumber];
+        document.getElementById("task-table").rows[i].cells[4].textContent = cardapio[randomNumber];
     }
 
     </script>
