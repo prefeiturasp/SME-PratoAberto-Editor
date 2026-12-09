@@ -72,6 +72,9 @@ def reject_markup_in_write_requests():
     """
     if request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
         return None
+    # Notas sao rich text e passam por sanitizacao na API.
+    if request.method == 'POST' and request.path.rstrip('/').endswith('/edicao_de_notas'):
+        return None
 
     payloads = []
     if request.form:
