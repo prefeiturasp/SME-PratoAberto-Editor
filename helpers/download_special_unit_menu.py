@@ -9,7 +9,7 @@ import os
 import pymongo
 from openpyxl import Workbook
 from openpyxl.styles import Border, Side, Alignment
-import requests
+import api_client
 
 wrk_idades = []
 wrk_refeicoes = []
@@ -92,7 +92,7 @@ def get_cardapios(unidade, data_de, data_ate, c_status):
 def get_cardapio_unidade_especial_by_api(unidade, inicio, fim):
     api = os.environ.get('PRATOABERTO_API')
     url = api + '/editor/cardapios-unidade-especial/?unidade={}&inicio={}&fim={}'.format(unidade, inicio, fim)
-    r = requests.get(url)
+    r = api_client.get(url)
 
     return r.json()
 
@@ -100,7 +100,7 @@ def get_cardapio_unidade_especial_by_api(unidade, inicio, fim):
 def get_unidade_especial_by_id(id_ue):
     api = os.environ.get('PRATOABERTO_API')
     url = api + '/editor/unidade-especial/{}'.format(id_ue)
-    r = requests.get(url)
+    r = api_client.get(url)
 
     return r.json()
 
