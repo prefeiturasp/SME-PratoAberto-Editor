@@ -279,10 +279,10 @@
 			json_dump = [];
 
 			$('#task-table tr.item').each(function () {
-				var substitution_group = $(this).find(".substitution_group").html();
-				var substitution_scope = $(this).find(".substitution_scope").html();
-				var from_word = $(this).find(".from_word").html();
-				var to_word = $(this).find(".to_word").html();
+				var substitution_group = $(this).find(".substitution_group").text();
+				var substitution_scope = $(this).find(".substitution_scope").text();
+				var from_word = $(this).find(".from_word").text();
+				var to_word = $(this).find(".to_word").text();
 
 				var Tabela = [substitution_group, substitution_scope, strip_tag(from_word), strip_tag(to_word)]
 				json_dump.push(Tabela);

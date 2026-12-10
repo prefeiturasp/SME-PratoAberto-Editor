@@ -315,13 +315,13 @@
         function geraTabela() {
             json_dump = [];
             $('#task-table tr.item').each(function () {
-                var tipo_gestao = $(this).find(".tipo_gestao").html();
-                var tipo_escola = $(this).find(".tipo_escola").html();
-                var edital = $(this).find(".edital").html();
-                var dia_semana = $(this).find(".dia_semana").html();
-                var idade = $(this).find(".idade").html();
-                var refeicao = $(this).find(".refeicao").html();
-                var cardapio = $(this).find(".cardapio").html();
+                var tipo_gestao = $(this).find(".tipo_gestao").text();
+                var tipo_escola = $(this).find(".tipo_escola").text();
+                var edital = $(this).find(".edital").text();
+                var dia_semana = $(this).find(".dia_semana").text();
+                var idade = $(this).find(".idade").text();
+                var refeicao = $(this).find(".refeicao").text();
+                var cardapio = $(this).find(".cardapio").text();
                 var Tabela = [tipo_gestao, tipo_escola, edital, dia_semana, idade, refeicao, cardapio]
                 json_dump.push(Tabela);
             });
