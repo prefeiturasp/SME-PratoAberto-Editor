@@ -7,10 +7,11 @@ from operator import itemgetter
 
 import dateutil.parser
 import flask_login
-import requests
+import api_client
 from flask import (Flask, flash, redirect, render_template,
                    request, url_for, make_response, Response, send_file, session)
 from werkzeug.utils import secure_filename
+from markupsafe import Markup, escape
 from wtforms import (Form, StringField, validators, SelectField, FieldList, FormField,
                      SelectMultipleField, FloatField, IntegerField, TextAreaField)
 from wtforms.fields.html5 import DateField
@@ -22,6 +23,7 @@ import constants
 import db_functions
 import db_setup
 from helpers import download_spreadsheet
+from helpers.api_response import error_message, is_success
 from helpers.gerador_excel_cardapio_ue import GeradorExcelCardapioUE
 from ue_mongodb import get_unidade
 from utils import (sort_array_date_br, remove_duplicates_array, generate_csv_str,
@@ -31,6 +33,9 @@ from helpers import download_spreadsheet
 from ue_mongodb import get_unidade
 from helpers.download_special_unit_menu import gera_excel
 from dotenv import load_dotenv
+from form_validators import NomeSeguro, SemTags
+from safe_text import (ValidationError, is_valid_name,
+                       parse_json_if_possible, validate_no_markup)
 
 load_dotenv()
 
@@ -49,6 +54,49 @@ if sentry_url:
 
 app = Flask(__name__, static_url_path='/editor/static')
 app.config['UPLOAD_FOLDER'] = './tmp'
+
+
+@app.template_filter('destaque_asterisco')
+def destaque_asterisco(value):
+    """Escapa o texto e troca '*' pelo destaque visual, sem abrir HTML."""
+    destaque = Markup('<span class="warning">*</span>')
+    return destaque.join(escape(parte) for parte in str(value).split('*'))
+
+
+@app.before_request
+def reject_markup_in_write_requests():
+    """Bloqueia tags HTML/XML em qualquer escrita recebida pelo Editor.
+
+    Uploads de arquivo sao ignorados: o XML enviado pelo PAPA contem tags
+    legitimas e e processado localmente, nao persistido como texto.
+    """
+    if request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        return None
+    # Notas sao rich text e passam por sanitizacao na API.
+    if request.method == 'POST' and request.path.rstrip('/').endswith('/edicao_de_notas'):
+        return None
+
+    payloads = []
+    if request.form:
+        payloads.extend(
+            parse_json_if_possible(value)
+            for value in request.form.values()
+        )
+    if request.is_json:
+        payloads.append(request.get_json(silent=True))
+    elif request.data and not request.files:
+        payloads.append(parse_json_if_possible(request.get_data(as_text=True)))
+
+    for payload in payloads:
+        try:
+            validate_no_markup(payload)
+        except ValidationError as exc:
+            if request.is_json or request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return (json.dumps({'erro': str(exc)}), 400,
+                        {'Content-Type': 'application/json'})
+            return ('Conteudo nao permitido na requisicao', 400)
+    return None
+
 
 # BLOCO GET ENDPOINT E KEYS
 api = os.environ.get('PRATOABERTO_API')
@@ -224,13 +272,18 @@ def cardapios_unidades_especiais():
 def edicao_de_notas():
     if request.method == 'GET':
         headers = {'Content-type': 'application/json'}
-        response = requests.get(api + '/editor/editar_notas', headers=headers)
+        response = api_client.get(api + '/editor/editar_notas', headers=headers)
         notes = response.json()['notas']
     if request.method == "POST":
         data = request.get_data()
         notes = json.loads(data)
         headers = {'Content-type': 'application/json'}
-        requests.post(api + '/editor/editar_notas', data=data, headers=headers)
+        r = api_client.post(api + '/editor/editar_notas', data=data, headers=headers)
+        if not is_success(r):
+            return (json.dumps({'erro': error_message(r)}), r.status_code,
+                    {'Content-Type': 'application/json'})
+        return (json.dumps({'mensagem': 'Edição de notas salvo com sucesso!'}), 200,
+                {'Content-Type': 'application/json'})
     return render_template("edicao_de_notas.html", notes=notes, referrer=request.referrer)
 
 
@@ -276,7 +329,7 @@ def upload_file():
                                             '&'.join(
                                                 ['status=%s' % item for item in
                                                  ['PUBLICADO', 'SALVO', 'PENDENTE', 'DELETADO']]))
-                                    responses[_key] = requests.get(
+                                    responses[_key] = api_client.get(
                                         '{}/editor/cardapios?data_inicial={}&data_final={}&{}&{}'.format(*args)).json()
 
                                 cardapio = query
@@ -369,12 +422,18 @@ def upload_terceirizadas():
                 quebra_aux['cardapio_original'][refeicao['tipo_refeicao']] = []
                 cardapios[posicao] = quebra_aux
     # post de dados no cardapio terceirizada
-    r = requests.post(api + '/editor/cardapios', data=json.dumps(cardapios), headers=headers)
+    r = api_client.post(api + '/editor/cardapios', data=json.dumps(cardapios), headers=headers)
 
     if request.form:
+        if not is_success(r):
+            flash(error_message(r), 'danger')
+            return (redirect(url_for('cria_terceirizada')))
         flash('Cardápio terceirizada salva com sucesso.', 'success')
         return (redirect(url_for('backlog')))
     else:
+        if not is_success(r):
+            return (json.dumps({'erro': error_message(r)}), r.status_code,
+                    {'Content-Type': 'application/json'})
         return ('', 200)
 
 
@@ -385,13 +444,21 @@ def atualiza_cardapio():
     headers = {'Content-type': 'application/json'}
     data = request.form.get('json_dump', request.data)
     # post de dados nos cardapios atualiza cardapio
-    r = requests.post(api + '/editor/cardapios', data=data, headers=headers)
+    r = api_client.post(api + '/editor/cardapios', data=data, headers=headers)
+
+    if not is_success(r):
+        if request.form:
+            flash(error_message(r), 'danger')
+            return (redirect(url_for('backlog')))
+        return (json.dumps({'erro': error_message(r)}), r.status_code,
+                {'Content-Type': 'application/json'})
 
     if request.form:
         flash('Cardápio do XML salvo com sucesso', 'success')
         return (redirect(url_for('backlog')))
     else:
-        return ('', 200)
+        return (json.dumps({'mensagem': 'Cardápio salvo com sucesso'}), 200,
+                {'Content-Type': 'application/json'})
 
 
 # BLOCO DE EDIÇÃO DOS CARDÁPIOS
@@ -402,7 +469,14 @@ def atualiza_cardapio2():
     headers = {'Content-type': 'application/json'}
     data = request.form.get('json_dump', request.data)
     # post de dados nos cardapios atualiza cardapio
-    r = requests.post(api + '/editor/cardapios', data=data, headers=headers)
+    r = api_client.post(api + '/editor/cardapios', data=data, headers=headers)
+
+    if not is_success(r):
+        if request.form:
+            flash(error_message(r), 'danger')
+            return ('', r.status_code)
+        return (json.dumps({'erro': error_message(r)}), r.status_code,
+                {'Content-Type': 'application/json'})
 
     if request.form:
         flash('Status dos cardápios foram atualizados', 'success')
@@ -865,9 +939,9 @@ class SchoolRegistrationForm(Form):
     edital_data_inicio_2 = DateField('Data início', [validators.optional()])
     edital_data_fim_2 = DateField('Data fim', [validators.optional()])
     edital_tipo_atendimento_2 = SelectField('Gestão', choices=constants.MANAGEMENT_DICT)
-    school_name = StringField('Nome da Escola', [validators.required()])
-    address = StringField('Endereço', [validators.required()])
-    neighbourhood = StringField('Bairro', [validators.required()])
+    school_name = StringField('Nome da Escola', [validators.required(), NomeSeguro()])
+    address = StringField('Endereço', [validators.required(), NomeSeguro()])
+    neighbourhood = StringField('Bairro', [validators.required(), NomeSeguro()])
     latitude = FloatField('Latitude', [validators.optional()])
     longitude = FloatField('Longitude', [validators.optional()])
     meals = MultiCheckboxField('Refeições', choices=constants.MEALS_DICT)
@@ -920,6 +994,9 @@ def unidades_especiais(id_unidade_especial=None):
 @flask_login.login_required
 def adicionar_unidade_especial():
     form = SpecialUnitForm(request.form)
+    if not form.special_unit.data or not is_valid_name(form.special_unit.data):
+        flash('Nome da unidade especial inválido. Use apenas letras, números e pontuação simples.')
+        return redirect('/editor/unidades_especiais', code=302)
     new_special_unit = dict()
     new_special_unit['_id'] = form.identifier.data
     new_special_unit['nome'] = form.special_unit.data
@@ -929,13 +1006,13 @@ def adicionar_unidade_especial():
     new_special_unit['data_fim'] = form.end_date.data.strftime('%Y%m%d')
     new_special_unit['escolas'] = form.schools.data
     headers = {'Content-type': 'application/json'}
-    r = requests.post(f'{api}/editor/unidade_especial/{str(new_special_unit["_id"])}',
+    r = api_client.post(f'{api}/editor/unidade_especial/{str(new_special_unit["_id"])}',
                       data=json.dumps(new_special_unit),
                       headers=headers)
-    if '200' in str(r):
-        flash('Informações salvas com sucesso')
+    if is_success(r):
+        flash('Informações salvas com sucesso', 'success')
     else:
-        flash('Ocorreu um erro ao salvar as informações')
+        flash(error_message(r), 'danger')
     return redirect('/editor/unidades_especiais', code=302)
 
 
@@ -953,13 +1030,13 @@ def adicionar_vigencia_tipo_alimentacao():
     nova_vigencia['data_fim'] = form.end_date.data.strftime('%Y%m%d') if form.end_date.data else None
     nova_vigencia['refeicoes'] = form.meals.data
     headers = {'Content-type': 'application/json'}
-    r = requests.post(f'{api}/editor/vigencia_tipo_alimentacao/{str(nova_vigencia["_id"])}',
+    r = api_client.post(f'{api}/editor/vigencia_tipo_alimentacao/{str(nova_vigencia["_id"])}',
                       data=json.dumps(nova_vigencia),
                       headers=headers)
-    if '200' in str(r):
-        flash('Informações salvas com sucesso')
+    if is_success(r):
+        flash('Informações salvas com sucesso', 'success')
     else:
-        flash('Ocorreu um erro ao salvar as informações')
+        flash(error_message(r), 'danger')
     return redirect('/editor/vigencias_tipo_alimentacao', code=302)
 
 
@@ -968,8 +1045,11 @@ def adicionar_vigencia_tipo_alimentacao():
 @flask_login.login_required
 def excluir_unidade_especial(id_unidade_especial):
     headers = {'Content-type': 'application/json'}
-    requests.delete(api + '/editor/unidade_especial/{}'.format(str(id_unidade_especial), headers=headers))
-    flash('Escola excluída com sucesso')
+    r = api_client.delete(api + '/editor/unidade_especial/{}'.format(str(id_unidade_especial)), headers=headers)
+    if not is_success(r):
+        return (json.dumps({'erro': error_message(r)}), r.status_code,
+                {'Content-Type': 'application/json'})
+    flash('Unidade especial excluída com sucesso', 'success')
     return ('', 200)
 
 
@@ -1005,8 +1085,11 @@ def vigencias_tipo_alimentacao(id_vigencia=None):
 @flask_login.login_required
 def excluir_vigencia_tipo_alimentacao(id_vigencia):
     headers = {'Content-type': 'application/json'}
-    requests.delete(api + '/editor/vigencia_tipo_alimentacao/{}'.format(str(id_vigencia), headers=headers))
-    flash('Vigência excluída com sucesso')
+    r = api_client.delete(api + '/editor/vigencia_tipo_alimentacao/{}'.format(str(id_vigencia)), headers=headers)
+    if not is_success(r):
+        return (json.dumps({'erro': error_message(r)}), r.status_code,
+                {'Content-Type': 'application/json'})
+    flash('Vigência excluída com sucesso', 'success')
     return ('', 204)
 
 
@@ -1111,13 +1194,13 @@ def adicionar_escola():
     new_school['status'] = 'ativo'
 
     headers = {'Content-type': 'application/json'}
-    r = requests.post(api + '/editor/escola/{}'.format(str(new_school['_id'])),
+    r = api_client.post(api + '/editor/escola/{}'.format(str(new_school['_id'])),
                       data=json.dumps(new_school),
                       headers=headers)
-    if '200' in str(r):
-        flash('Informações salvas com sucesso')
+    if is_success(r):
+        flash('Informações salvas com sucesso', 'success')
     else:
-        flash('Ocorreu um erro ao salvar as informações')
+        flash(error_message(r), 'danger')
     return redirect('editor/escolas?nome=&tipo_unidade=&limit=100&agrupamento=TODOS&tipo_atendimento=TODOS', code=302)
 
 
@@ -1125,10 +1208,13 @@ def adicionar_escola():
 @flask_login.login_required
 def excluir_escola(id_escola):
     headers = {'Content-type': 'application/json'}
-    r = requests.delete(api + '/editor/escola/{}'.format(str(id_escola)),
+    r = api_client.delete(api + '/editor/escola/{}'.format(str(id_escola)),
                         headers=headers)
 
-    flash('Escola excluída com sucesso')
+    if not is_success(r):
+        return (json.dumps({'erro': error_message(r)}), r.status_code,
+                {'Content-Type': 'application/json'})
+    flash('Escola excluída com sucesso', 'success')
     return ('', 200)
 
 
@@ -1159,6 +1245,15 @@ def atualiza_historico_escolas():
             if row['edital'] == '':
                 flag_verificacoes = False
                 mensagens.append('Para escolas com o tipo de atendimento TERCEIRIZADA, o campo edital é obrigatório.')
+
+    for row in jdata:
+        for field in ('nome', 'endereco', 'bairro'):
+            value = row.get(field)
+            if value and not is_valid_name(value):
+                flag_verificacoes = False
+                mensagens.append(
+                    'Campo {} contém caracteres não permitidos.'.format(field)
+                )
 
     if flag_verificacoes == False:
         mensagem = '\n'.join(list(set(mensagens)))
@@ -1260,11 +1355,15 @@ def atualiza_historico_escolas():
                 escola_atual['historico'].append(escola)
 
         headers = {'Content-type': 'application/json'}
-        r = requests.post(api + '/editor/escola/{}'.format(str(escola_atual['_id'])),
+        r = api_client.post(api + '/editor/escola/{}'.format(str(escola_atual['_id'])),
                           data=json.dumps(escola_atual),
                           headers=headers)
 
-        flash('Informações salvas com sucesso')
+        if not is_success(r):
+            flash(error_message(r), 'danger')
+            return redirect('escolas?nome=&tipo_unidade=&limit=100&agrupamento=TODOS&tipo_atendimento=TODOS', code=302)
+
+        flash('Informações salvas com sucesso', 'success')
         return redirect('escolas?nome=&tipo_unidade=&limit=100&agrupamento=TODOS&tipo_atendimento=TODOS', code=302)
 
 
@@ -1502,7 +1601,7 @@ def filtrar_cardapios(params_dict):
     if params_dict['filtro'] != 'STATUS':
         url += '&status={}'.format(params_dict['filtro'])
 
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     for refeicoes_dia in refeicoes:
@@ -1521,7 +1620,7 @@ def data_semana_format(text):
 
 def get_cardapio(args):
     url = api + '/editor/cardapios?' + '&'.join(['%s=%s' % item for item in args.items()])
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     return refeicoes
@@ -1529,7 +1628,7 @@ def get_cardapio(args):
 
 def get_cardapio_unidade_especial_by_api(unidade, inicio, fim):
     url = api + '/editor/cardapios-unidade-especial/?unidade={}&inicio={}&fim={}'.format(unidade, inicio, fim)
-    r = requests.get(url)
+    r = api_client.get(url)
 
     return r.json()
 
@@ -1549,7 +1648,7 @@ def get_pendencias(request_obj, semana_default=None):
     elif 'status=TODOS' in params:
         params = params.replace('status=TODOS', 'status=PENDENTE&status=SALVO&status=A_CONFERIR&status=CONFERIDO')
     url = api + '/editor/cardapios?' + params
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     # Formatar as chaves
@@ -1599,7 +1698,7 @@ def get_pendencias(request_obj, semana_default=None):
 
 def get_semanas_pendentes():
     url = api + '/editor/cardapios?status=PENDENTE&status=SALVO&status=A_CONFERIR&status=CONFERIDO'
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     # Formatar as chaves
@@ -1617,7 +1716,7 @@ def get_semanas_pendentes():
 def get_semanas_unidades_especiais():
     url = api + '/editor/cardapios?status=PENDENTE&status=SALVO&status=A_CONFERIR&status=CONFERIDO&status=PUBLICADO' + \
           '&agrupamento=UE'
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     # Formatar as chaves
@@ -1634,7 +1733,7 @@ def get_semanas_unidades_especiais():
 
 def get_deletados():
     url = api + '/editor/cardapios?status=DELETADO'
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     # Formatar as chaves
@@ -1697,7 +1796,7 @@ def get_publicados(request_obj, default_week):
     end_date = datetime.datetime.strptime(week_filter.split(' - ')[1], '%d/%m/%Y').strftime('%Y%m%d')
     params += '&data_inicial=' + initial_date + '&data_final=' + end_date
     url = api + '/editor/cardapios?status=PUBLICADO&' + params
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
     # Formatar as chaves
     semanas = {}
@@ -1765,7 +1864,7 @@ def get_cardapios_unidades_especiais(request_obj, semana_default=None):
         params = params.replace('status=TODOS',
                                 'status=PENDENTE&status=SALVO&status=A_CONFERIR&status=CONFERIDO&status=PUBLICADO')
     url = api + '/editor/cardapios-unidades-especiais?' + params
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     unidades_especiais = get_unidades_especiais()
@@ -1840,6 +1939,19 @@ def _set_datetime(str_date):
         pass
 
 
+def _api_json(response, default):
+    """Retorna o JSON da API ou o valor padrao quando a chamada falha."""
+    if not is_success(response):
+        return default
+    try:
+        payload = response.json()
+    except (TypeError, ValueError):
+        return default
+    if isinstance(payload, dict) and payload.get('erro'):
+        return default
+    return payload
+
+
 def get_escolas(params=None, limit=None):
     url = api + '/v2/editor/escolas'
     if params:
@@ -1850,39 +1962,32 @@ def get_escolas(params=None, limit=None):
             url += '&limit=' + limit
         else:
             url += '?limit=' + limit
-    r = requests.get(url)
-    if 'erro' in r.json():
-        return r.json()
-    else:
-        escolas = r.json()[0]
-        pagination = r.json()[1]
-        return escolas, pagination
+    r = api_client.get(url)
+    data = _api_json(r, None)
+    if not isinstance(data, list) or len(data) < 2:
+        return [], {}
+    return data[0], data[1]
 
 
 def get_escola(cod_eol, raw=False):
     url = api + '/escola/{}?raw={}'.format(cod_eol, raw)
-    r = requests.get(url)
-    escola = r.json()
-    if r.status_code != 200:
-        escola = {}
-
-    return escola
+    r = api_client.get(url)
+    return _api_json(r, {})
 
 
 def get_editais(ids_escolas=None):
     url = api + '/editor/escolas_editais'
     if ids_escolas:
         url += f'/{ids_escolas}'
-    r = requests.get(url)
-    editais = r.json()
-    if r.status_code != 200:
-        editais = {}
-    return editais
+    r = api_client.get(url)
+    return _api_json(r, {})
 
 
 def get_escolas_dict(params=None, by_type=None, limit=None):
     schools, _ = get_escolas(params=params, limit=limit)
     schools_dict = []
+    if not isinstance(schools, list):
+        return schools_dict
     if by_type and len(by_type):
         if 'TODOS' in by_type:
             for s in schools:
@@ -1903,8 +2008,9 @@ def get_escolas_dict(params=None, by_type=None, limit=None):
 
 def get_unidades_especiais():
     url = api + '/editor/unidades_especiais'
-    r = requests.get(url)
-    return r.json()
+    r = api_client.get(url)
+    data = _api_json(r, [])
+    return data if isinstance(data, list) else []
 
 
 def get_vigencias_tipo_alimentacao(params=None, id=None):
@@ -1914,29 +2020,30 @@ def get_vigencias_tipo_alimentacao(params=None, id=None):
         url += extra
     if id:
         url += '/' + id
-    r = requests.get(url)
-    return r.json()
+    r = api_client.get(url)
+    return _api_json(r, {} if id else [])
 
 
 def get_unidades_especiais_by_id(id):
     url = api + '/editor/unidades_especiais/' + id
-    r = requests.get(url)
-    return r.json()
+    r = api_client.get(url)
+    return _api_json(r, {})
 
 
 def get_unidades_especiais_dict():
-    url = api + '/editor/unidades_especiais'
-    r = requests.get(url)
-    special_unities = r.json()
+    special_unities = get_unidades_especiais()
     special_unities_dict = []
     for special_unit in special_unities:
-        special_unities_dict.append((special_unit['nome'], special_unit['nome']))
+        if isinstance(special_unit, dict) and special_unit.get('nome'):
+            special_unities_dict.append(
+                (special_unit['nome'], special_unit['nome'])
+            )
     return special_unities_dict
 
 
 def get_grupo_publicacoes(status, data_inicial, data_final):
     url = api + '/editor/cardapios?status=' + status + '&data_inicial=' + data_inicial + '&data_final=' + data_final
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     # Formatar as chaves
@@ -1986,7 +2093,7 @@ def get_grupo_publicacoes(status, data_inicial, data_final):
 
 def remover_menus_api(params):
     url = api + '/editor/remove-cardapio'
-    r = requests.post(url, data={'ids': params})
+    r = api_client.post(url, data={'ids': params})
     return r.text
 
 
@@ -1997,7 +2104,7 @@ def get_pendencias_terceirizadas():
 
 def get_cardapios_iguais():
     url = api + '/editor/cardapios?status=PENDENTE&status=SALVO'
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     # Formatar as chaves
@@ -2140,13 +2247,13 @@ class OutSourcedMenuForm(Form):
     weekday = DateField('Dia Semana', format='%Y%m%d')
     ages = SelectField('Idades', choices=constants.AGES_DICT)
     meals = SelectField('Refeições', choices=constants.MEALS_DICT)
-    menu = TextAreaField('Cardápio')
+    menu = TextAreaField('Cardápio', [SemTags()])
     grouping = SelectField('Agrupamento', choices=constants.GROUPING_DICT)
 
 
 class SpecialUnitForm(Form):
     identifier = StringField('Identificador')
-    special_unit = StringField('Unidade Especial')
+    special_unit = StringField('Unidade Especial', [NomeSeguro()])
     creation_date = DateField('Data Criacao', format='%Y-%m-%d')
     initial_date = DateField('Data Inicial', format='%Y-%m-%d')
     end_date = DateField('Data Final', format='%Y-%m-%d')
@@ -2155,7 +2262,7 @@ class SpecialUnitForm(Form):
 
 class FilterTypeSchoolForm(Form):
     school_types = MultiCheckboxField('Incluir por tipo de escola', choices=constants.SCHOOL_TYPES_FILTER_DICT)
-    school_autocomplete = TextAreaField('Incluir uma escola', id='autocomplete_school')
+    school_autocomplete = TextAreaField('Incluir uma escola', id='autocomplete_school', validators=[SemTags()])
 
 
 class MealsDurationForm(Form):
@@ -2169,7 +2276,7 @@ class MealsDurationForm(Form):
 
 
 class FilterSchoolForm(Form):
-    school_autocomplete = TextAreaField('Incluir uma escola', id='autocomplete_school')
+    school_autocomplete = TextAreaField('Incluir uma escola', id='autocomplete_school', validators=[SemTags()])
 
 
 if __name__ == "__main__":

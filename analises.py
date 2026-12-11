@@ -3,7 +3,7 @@ import configparser
 import datetime
 import itertools
 
-import requests
+import api_client
 
 import db_functions
 
@@ -35,7 +35,7 @@ def data_semana_format(text):
 
 def get_cardapios_iguais():
     url = api + '/cardapios?status=PENDENTE&status=SALVO'
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     # Formatar as chaves
@@ -117,7 +117,7 @@ def open_csv():
 
 def get_escola(cod_eol):
     url = api + '/escola/{}'.format(cod_eol)
-    r = requests.get(url)
+    r = api_client.get(url)
     escola = r.json()
 
     return escola
@@ -125,7 +125,7 @@ def get_escola(cod_eol):
 
 def get_escolas():
     url = api + '/escolas?completo'
-    r = requests.get(url)
+    r = api_client.get(url)
     escolas = r.json()
 
     return escolas
@@ -133,7 +133,7 @@ def get_escolas():
 
 def get_escola(cod_eol):
     url = api + '/escola/{}'.format(cod_eol)
-    r = requests.get(url)
+    r = api_client.get(url)
     try:
         escola = r.json()
     except:
@@ -159,7 +159,7 @@ def post_cardapio():
         # 4. Criar o status com o valor 'ativo'
         escola['status'] = 'ativo'
 
-        r = requests.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
+        r = api_client.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
                           data=json.dumps(escola),
                           headers=headers)
 
@@ -218,7 +218,7 @@ def post_idades_idades():
                         escola['historico']['refeicoes'] = refeicao_aux
 
 
-            r = requests.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
+            r = api_client.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
                               data=json.dumps(escola),
                               headers=headers)
 
@@ -265,7 +265,7 @@ def post_ordenar_refeicoes():
                     lista_ordenada = [x for x in refeicoes_ordenadas if x in escola['refeicoes']]
                     escola['historico']['refeicoes'] = lista_ordenada
 
-        r = requests.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
+        r = api_client.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
                           data=json.dumps(escola),
                           headers=headers)
 
@@ -295,7 +295,7 @@ def post_cardapio_add_merendas():
             escola['_id'] = int(_id)
             escola['refeicoes'] = refeicao_escola[_id]
             # print(str(count) + ' - ' + api + '/editor/escola/{}'.format(str(escola['_id'])))
-            r = requests.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
+            r = api_client.post(api + '/editor/escola/{}'.format(str(escola['_id'])),
                           data=json.dumps(escola),
                           headers=headers)
         count += 1
@@ -325,7 +325,7 @@ def get_quebras_escolas():
 
 def get_cardapio(args):
     url = api + '/editor/cardapios?' + '&'.join(['%s=%s' % item for item in args.items()])
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     return refeicoes
@@ -396,7 +396,7 @@ def update_receitas_terceirizadas():
 
 def get_cardapios():
     url = api + '/editor/cardapios?status=PENDENTE&status=SALVO&status=PUBLICADO'
-    r = requests.get(url)
+    r = api_client.get(url)
     refeicoes = r.json()
 
     for refeicao in refeicoes:
@@ -406,7 +406,7 @@ def get_cardapios():
                 print(refeicao['status'], refeicao)
                 headers = {'Content-type': 'application/json'}
                 data = json.dumps([refeicao])
-                res = requests.post(api + '/editor/cardapios', data=data, headers=headers)
+                res = api_client.post(api + '/editor/cardapios', data=data, headers=headers)
 
 if __name__ == '__main__':
     # open_csv()

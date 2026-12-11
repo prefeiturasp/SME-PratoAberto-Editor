@@ -2,7 +2,7 @@ import json
 import os
 from datetime import datetime
 
-import requests
+import api_client
 from openpyxl import Workbook
 from openpyxl.styles import Border, Side, Alignment
 
@@ -28,7 +28,7 @@ class GeradorExcelCardapioUE(object):
 
     def _get_unidade_especial(self):
         url = '{}/editor/unidade-especial/{}'.format(self.api, self.id_unidade_especial)
-        response = requests.get(url)
+        response = api_client.get(url)
         if response.status_code == 200:
             return response.json()
         return {}
@@ -38,7 +38,7 @@ class GeradorExcelCardapioUE(object):
                                                                                          self.id_unidade_especial,
                                                                                          self.data_inicio,
                                                                                          self.data_final)
-        response = requests.get(url)
+        response = api_client.get(url)
         if response.status_code == 200:
             return self._extrai_dados_importantes(response.json())
         return {}
